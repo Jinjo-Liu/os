@@ -1,12 +1,59 @@
-#include <QApplication>
-#include <QLabel>
+#include "main_window.h"
 
-// TODO(左恒健): 按 docs/接口文档与任务说明.md 5.3 节替换为完整 MainWindow
+#include <QApplication>
+#include <QLibraryInfo>
+#include <QLocale>
+#include <QTranslator>
+
 int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
-    QLabel label(QStringLiteral("多道程序缓冲区协同操作仿真与调度分析系统（UI 骨架占位）"));
-    label.resize(520, 120);
-    label.setAlignment(Qt::AlignCenter);
-    label.show();
+    app.setApplicationName("制陶仿真实验室");
+    app.setStyle("Fusion");
+    QLocale::setDefault(QLocale(QLocale::Chinese,QLocale::China));
+    QTranslator translator;
+    if (translator.load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+        app.installTranslator(&translator);
+    QFont font("Microsoft YaHei UI");
+    font.setPixelSize(13);
+    app.setFont(font);
+    app.setStyleSheet(R"(
+        QWidget { color: #233b42; }
+        QMainWindow, QTabWidget::pane { background: #f2f6f5; border: none; }
+        QWidget#sidebar, QWidget#settings, QTabBar, QScrollArea#parameters { background: white; }
+        QWidget#sidebar { border-right: 1px solid #dce5e4; }
+        QLabel#brand { font-size: 19px; font-weight: bold; color: #164c4c; }
+        QLabel#section { font-size: 14px; font-weight: bold; color: #16695f; padding-top: 5px; }
+        QLabel#hint { font-size: 12px; color: #62787c; }
+        QScrollArea, QAbstractScrollArea { border: none; background: transparent; }
+        QTabBar::tab { background: white; padding: 15px 22px; color: #566c71; font-size: 15px;
+                       border-bottom: 3px solid white; }
+        QTabBar::tab:selected { color: #0e7166; font-weight: bold; border-bottom-color: #128578; }
+        QTabBar::tab:hover { background: #eaf5f1; }
+        QLineEdit, QAbstractSpinBox, QComboBox, QPushButton {
+            background: white; border: 1px solid #cfdbda; border-radius: 6px;
+            padding: 4px 7px; min-height: 21px; selection-background-color: #168174;
+        }
+        QAbstractSpinBox QLineEdit { min-height: 0; padding: 0; border: none; background: transparent; }
+        QComboBox { padding-right: 18px; }
+        QComboBox::drop-down { width: 22px; }
+        QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #168174; }
+        QPushButton { padding: 5px 12px; font-weight: bold; }
+        QPushButton:hover { background: #eff8f6; border-color: #138174; }
+        QPushButton:pressed { background: #ddefe9; }
+        QPushButton#primary { color: white; border-color: #0f766a; background: #0f766a; }
+        QPushButton#primary:hover { background: #095e55; }
+        QPushButton#danger { color: #b14c36; }
+        QPushButton:disabled, QPushButton#danger:disabled, QPushButton#primary:disabled,
+        QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {
+            color: #90a09f; background: #f3f6f5; border-color: #e2e9e8;
+        }
+        QTableWidget, QHeaderView, QComboBox QAbstractItemView { font-size: 13px; }
+        QTableWidget { background: white; alternate-background-color: #f7faf9;
+                       selection-background-color: #d8eee8; selection-color: #154a47; }
+        QHeaderView::section { background: #e2eeec; border: none; font-weight: bold; padding: 8px; }
+        QToolTip { background: #203e42; color: white; padding: 5px; border: none; }
+    )");
+    pottery::MainWindow window;
+    window.show();
     return app.exec();
 }
