@@ -55,9 +55,9 @@ if(BUILD_GUI)
     set(CMAKE_AUTORCC ON)
     set(CMAKE_AUTOUIC ON)
 
-    find_package(Qt6 REQUIRED COMPONENTS Widgets Charts)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
-    file(GLOB UI_SOURCES
+    file(GLOB UI_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.h"
     )
@@ -66,9 +66,8 @@ if(BUILD_GUI)
         add_executable(pottery_gui
             ${UI_SOURCES}
             tests/mock_engine.cpp
-            src/core/event_recorder.cpp
-            src/core/storage.cpp
         )
+        target_compile_definitions(pottery_gui PRIVATE POTTERY_MOCK)
         target_include_directories(pottery_gui PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party
@@ -78,5 +77,5 @@ if(BUILD_GUI)
         target_link_libraries(pottery_gui PRIVATE pottery_core)
     endif()
 
-    target_link_libraries(pottery_gui PRIVATE Qt6::Widgets Qt6::Charts)
+    target_link_libraries(pottery_gui PRIVATE Qt6::Widgets)
 endif()
