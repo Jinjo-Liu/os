@@ -59,17 +59,18 @@ SimSummary computeSummary(const SimConfig &cfg,
     std::stable_sort(events.begin(), events.end(),
                      [](const EventRecord &a, const EventRecord &b) { return a.ts_us < b.ts_us; });
 
-    // 时间加权平均队长（梯形积分）
+    // 时间加权平均队长（阶梯积分，64 位微秒防溢出）
     double integral1 = 0.0, integral2 = 0.0;
-    int last1 = 0, last2 = 0, lastT = 0;
+    int last1 = 0, last2 = 0;
+    int64_t lastT = 0;
     uint64_t blockEvents = 0;
     double fillSum = 0.0;
     int fillCnt = 0;
     for (const auto &e : events) {
-        int t = static_cast<int>(e.ts_us);
+        int64_t t = e.ts_us;
         if (t > lastT) {
-            integral1 += static_cast<double>(last1) * (t - lastT);
-            integral2 += static_cast<double>(last2) * (t - lastT);
+            integral1 += static_cast<double>(last1) * static_cast<double>(t - lastT);
+            integral2 += static_cast<double>(last2) * static_cast<double>(t - lastT);
             lastT = t;
         }
         last1 = e.b1_count;
@@ -82,15 +83,16 @@ SimSummary computeSummary(const SimConfig &cfg,
             fillCnt++;
         }
     }
-    if (total_us > lastT) {
-        integral1 += static_cast<double>(last1) * (total_us - lastT);
-        integral2 += static_cast<double>(last2) * (total_us - lastT);
+    if (total_us > static_cast<double>(lastT)) {
+        integral1 += static_cast<double>(last1) * (total_us - static_cast<double>(lastT));
+        integral2 += static_cast<double>(last2) * (total_us - static_cast<double>(lastT));
     }
     s.b1_time_avg_len = integral1 / total_us;
     s.b2_time_avg_len = integral2 / total_us;
     // 基本要求 7：平均每分钟 Buffer 中的物品个数（此处取时间加权平均占用 L）
     s.b1_avg_items_per_min = s.b1_time_avg_len;
     s.b2_avg_items_per_min = s.b2_time_avg_len;
+    s.kiln_batches = static_cast<uint64_t>(fillCnt);
     s.total_block_events = blockEvents;
     s.avg_kiln_fill_ratio = fillCnt > 0 ? fillSum / fillCnt : 0.0;
 
@@ -115,8 +117,8 @@ SimSummary computeSummary(const SimConfig &cfg,
         s.avg_b1_wait_ms = n1 ? w1 / n1 : 0.0;
         s.avg_b2_wait_ms = n2 ? w2 / n2 : 0.0;
     }
-    s.knife_util_ratio = static_cast<double>(recorder.totalKnifeBusyUs()) / total_us;
-    s.kiln_idle_ratio = 1.0 - static_cast<double>(recorder.totalKilnBusyUs()) / total_us;
+    s.knife_util_ratio = std::clamp(static_cast<double>(recorder.totalKnifeBusyUs()) / total_us, 0.0, 1.0);
+    s.kiln_idle_ratio = std::clamp(1.0 - static_cast<double>(recorder.totalKilnBusyUs()) / total_us, 0.0, 1.0);
 
     // 公平性与按工人完成数
     for (const auto &w : final_snap.workers) {

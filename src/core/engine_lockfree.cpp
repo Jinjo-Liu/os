@@ -264,16 +264,28 @@ private:
             return ok;
         }
         int spins = 0;
+        bool waited_k = false;
         while (knife_flag_.test_and_set(std::memory_order_acquire)) {
-            if (stop_) return false;
-            if (spins++ % kSpinLimit == 0) {
-                if (role == WorkerRole::A_Shape) blocked_a_++; else blocked_b_++;
-                rec_.record(uid, role, EventType::WaitKnifeStart, 0, b1_->size(), b2_->size(), blockedTotal());
-                setState(uid, WorkerState::WaitingKnife);
+            if (stop_) {
+                if (waited_k) {
+                    if (role == WorkerRole::A_Shape) blocked_a_--; else blocked_b_--;
+                }
+                return false;
+            }
+            if (spins++ >= kSpinLimit) {
+                if (!waited_k) {
+                    waited_k = true;
+                    if (role == WorkerRole::A_Shape) blocked_a_++; else blocked_b_++;
+                    rec_.record(uid, role, EventType::WaitKnifeStart, 0, b1_->size(), b2_->size(), blockedTotal());
+                    setState(uid, WorkerState::WaitingKnife);
+                }
                 std::this_thread::yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                if (role == WorkerRole::A_Shape) blocked_a_--; else blocked_b_--;
             }
+        }
+        if (waited_k) {
+            if (role == WorkerRole::A_Shape) blocked_a_--; else blocked_b_--;
+            rec_.record(uid, role, EventType::WaitKnifeEnd, 0, b1_->size(), b2_->size(), blockedTotal());
         }
         knife_owner_ = static_cast<int>(uid);
         rec_.record(uid, role, EventType::KnifeAcquire, 0, b1_->size(), b2_->size(), blockedTotal());
@@ -311,31 +323,44 @@ private:
         while (!stop_) {
             if (!pauseGate()) break;
             // 等 Buffer1 空位并预占 1 个名额（size + reserved < cap 才允许去抢刀）
+            bool waited_a = false;
             while (true) {
-                if (stop_) return;
+                if (stop_) {
+                    if (waited_a) blocked_a_--;
+                    return;
+                }
                 int sz = b1_->size();
                 int rsv = b1_reserved_.load(std::memory_order_relaxed);
                 if (sz + rsv < cfg_.buffer1_cap
                     && b1_reserved_.compare_exchange_weak(rsv, rsv + 1)) break;
-                blocked_a_++;
-                rec_.record(uid, WorkerRole::A_Shape, EventType::WaitBufferStart, 0,
-                            b1_->size(), b2_->size(), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
+                if (!waited_a) {
+                    waited_a = true;
+                    blocked_a_++;
+                    rec_.record(uid, WorkerRole::A_Shape, EventType::WaitBufferStart, 0,
+                                b1_->size(), b2_->size(), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
+                }
                 std::this_thread::yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (waited_a) {
                 blocked_a_--;
+                rec_.record(uid, WorkerRole::A_Shape, EventType::WaitBufferEnd, 0,
+                            b1_->size(), b2_->size(), blockedTotal());
             }
 
             if (!waitKnife(WorkerRole::A_Shape, uid)) return;
+            int64_t createdTs = detail::nowUsSteady();
             int dur = sampleMs(rng, cfg_.time_a_ms);
             setState(uid, WorkerState::WorkingKnife);
             bool ok = detail::interruptibleSleepMs(stop_evt_, dur);
-            rec_.addKnifeBusyUs(static_cast<int64_t>(dur) * 1000);
+            int64_t endTs = detail::nowUsSteady();
+            rec_.addKnifeBusyUs(endTs - createdTs);
 
             PotteryItem it;
             it.id = next_id_.fetch_add(1);
-            it.created_us = detail::nowUsSteady();
-            it.enter_b1_us = it.created_us;
+            it.created_us = createdTs;
+            it.enter_b1_us = endTs;
             while (!b1_->tryPush(it)) {
                 if (stop_) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -360,15 +385,23 @@ private:
             if (!pauseGate()) break;
 
             PotteryItem it;
+            bool waited_b1 = false;
             while (!b1_->tryPop(it)) {
-                if (stop_) return;
-                blocked_b_++;
-                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, 0,
-                            b1_->size(), b2_->size(), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
+                if (stop_) { if (waited_b1) blocked_b_--; return; }
+                if (!waited_b1) {
+                    waited_b1 = true;
+                    blocked_b_++;
+                    rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, 0,
+                                b1_->size(), b2_->size(), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
+                }
                 std::this_thread::yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (waited_b1) {
                 blocked_b_--;
+                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferEnd, 0,
+                            b1_->size(), b2_->size(), blockedTotal());
             }
             it.leave_b1_us = detail::nowUsSteady();
             b1_take_++;
@@ -376,18 +409,26 @@ private:
                         b1_->size(), b2_->size(), blockedTotal());
 
             // 等 Buffer2 空位并预占 1 个名额
+            bool waited_b2 = false;
             while (true) {
-                if (stop_) return;
+                if (stop_) { if (waited_b2) blocked_b_--; return; }
                 int sz = b2_->size();
                 int rsv = b2_reserved_.load(std::memory_order_relaxed);
                 if (sz + rsv < cfg_.buffer2_cap
                     && b2_reserved_.compare_exchange_weak(rsv, rsv + 1)) break;
-                blocked_b_++;
-                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, it.id,
-                            b1_->size(), b2_->size(), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
+                if (!waited_b2) {
+                    waited_b2 = true;
+                    blocked_b_++;
+                    rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, it.id,
+                                b1_->size(), b2_->size(), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (waited_b2) {
                 blocked_b_--;
+                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferEnd, it.id,
+                            b1_->size(), b2_->size(), blockedTotal());
             }
 
             if (!waitKnife(WorkerRole::B_Refine, uid)) return;
@@ -419,14 +460,22 @@ private:
         current_uid_hint_ = uid;
         while (!stop_) {
             if (!pauseGate()) break;
+            bool waited_kiln = false;
             while (kiln_flag_.test_and_set(std::memory_order_acquire)) {
-                if (stop_) return;
-                blocked_c_++;
-                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitKilnStart, 0,
-                            b1_->size(), b2_->size(), blockedTotal());
-                setState(uid, WorkerState::WaitingKiln);
+                if (stop_) { if (waited_kiln) blocked_c_--; return; }
+                if (!waited_kiln) {
+                    waited_kiln = true;
+                    blocked_c_++;
+                    rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitKilnStart, 0,
+                                b1_->size(), b2_->size(), blockedTotal());
+                    setState(uid, WorkerState::WaitingKiln);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (waited_kiln) {
                 blocked_c_--;
+                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitKilnEnd, 0,
+                            b1_->size(), b2_->size(), blockedTotal());
             }
             kiln_owner_ = static_cast<int>(uid);
 
@@ -441,36 +490,30 @@ private:
                             std::chrono::milliseconds(max_wait >= 0 ? max_wait : 0);
 
             std::vector<PotteryItem> batch;
-            // 至少等 1 件
-            int spins = 0;
-            while (b2_->size() == 0) {
-                if (stop_) break;
-                if (spins++ % 200 == 0) {
+            bool waited_b2 = false;
+            while (!stop_) {
+                int avail = b2_->size();
+                if (avail >= target) break;
+                if (avail >= 1 && max_wait >= 0 && std::chrono::steady_clock::now() >= deadline) break;
+                if (!waited_b2) {
+                    waited_b2 = true;
                     blocked_c_++;
                     rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitBufferStart, 0,
                                 b1_->size(), b2_->size(), blockedTotal());
                     setState(uid, WorkerState::WaitingBuffer);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    blocked_c_--;
                 }
-                if (max_wait >= 0 && std::chrono::steady_clock::now() >= deadline) break;
-                std::this_thread::yield();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            while (!stop_) {
-                PotteryItem t;
-                while (b2_->tryPop(t)) {
-                    batch.push_back(t);
-                    if (static_cast<int>(batch.size()) >= cfg_.kiln_batch_k) break;
-                }
-                if (static_cast<int>(batch.size()) >= target) break;
-                if (max_wait >= 0) {
-                    auto now = std::chrono::steady_clock::now();
-                    if (now >= deadline) break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                } else {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    if (batch.empty() && b2_->size() == 0) continue;
-                }
+            if (waited_b2) {
+                blocked_c_--;
+                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitBufferEnd, 0,
+                            b1_->size(), b2_->size(), blockedTotal());
+            }
+            int64_t leaveB2Ts = detail::nowUsSteady();
+            PotteryItem t;
+            while (!stop_ && static_cast<int>(batch.size()) < target && b2_->tryPop(t)) {
+                t.leave_b2_us = leaveB2Ts;
+                batch.push_back(t);
             }
             if (batch.empty()) {
                 kiln_flag_.clear(std::memory_order_release);

@@ -234,16 +234,21 @@ private:
         }
 
         EnterCriticalSection(&cs_);
+        bool waited_knife = false;
         while (!stop_ && knife_busy_) {
-            if (blocked_a_ == 0 && blocked_b_ == 0 && blocked_c_ == 0) {
-                // 无阻塞时也记一次等待
+            if (!waited_knife) {
+                waited_knife = true;
+                if (role == WorkerRole::A_Shape) blocked_a_++; else blocked_b_++;
+                rec_.record(uid, role, EventType::WaitKnifeStart, 0,
+                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+                setState(uid, WorkerState::WaitingKnife);
             }
-            if (role == WorkerRole::A_Shape) blocked_a_++; else blocked_b_++;
-            rec_.record(uid, role, EventType::WaitKnifeStart, 0,
-                        static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
-            setState(uid, WorkerState::WaitingKnife);
             SleepConditionVariableCS(&cvKnife_, &cs_, kTickMs);
+        }
+        if (waited_knife) {
             if (role == WorkerRole::A_Shape) blocked_a_--; else blocked_b_--;
+            rec_.record(uid, role, EventType::WaitKnifeEnd, 0,
+                        static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
         }
         if (stop_) { LeaveCriticalSection(&cs_); return false; }
         knife_busy_ = true;
@@ -286,13 +291,21 @@ private:
             // 否则两个 A 可能同时看到"还有 1 个空位"，后拿到刀的那个会被满的 B1 卡住，
             // 而 B 又要刀才能取货 → 死锁。
             EnterCriticalSection(&cs_);
+            bool waited_b1 = false;
             while (!stop_ && static_cast<int>(b1_.size()) + b1_reserved_ >= cfg_.buffer1_cap) {
-                blocked_a_++;
-                rec_.record(uid, WorkerRole::A_Shape, EventType::WaitBufferStart, 0,
-                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
+                if (!waited_b1) {
+                    waited_b1 = true;
+                    blocked_a_++;
+                    rec_.record(uid, WorkerRole::A_Shape, EventType::WaitBufferStart, 0,
+                                static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
+                }
                 SleepConditionVariableCS(&cvB1NotFull_, &cs_, kTickMs);
+            }
+            if (waited_b1) {
                 blocked_a_--;
+                rec_.record(uid, WorkerRole::A_Shape, EventType::WaitBufferEnd, 0,
+                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
             }
             if (stop_) { LeaveCriticalSection(&cs_); break; }
             b1_reserved_++;
@@ -300,19 +313,20 @@ private:
 
             if (!acquireKnife(WorkerRole::A_Shape, uid)) break;
 
+            int64_t createdTs = detail::nowUsSteady();
             int dur = sampleMs(rng, cfg_.time_a_ms);
             setState(uid, WorkerState::WorkingKnife);
             bool finishedWork = detail::interruptibleSleepMs(stop_evt_, dur);
-            rec_.addKnifeBusyUs(static_cast<int64_t>(dur) * 1000);
-
             int64_t ts = detail::nowUsSteady();
+            rec_.addKnifeBusyUs(ts - createdTs);
+
             uint64_t itemId = 0;
             EnterCriticalSection(&cs_);
             if (!stop_) {
                 PotteryItem it;
                 it.id = next_item_id_++;
                 itemId = it.id;
-                it.created_us = ts;
+                it.created_us = createdTs;
                 it.enter_b1_us = ts;
                 b1_.push_back(it);
                 b1_put_++;
@@ -340,22 +354,32 @@ private:
 
             // 等 Buffer1 有料
             EnterCriticalSection(&cs_);
+            bool waited_b = false;
             while (!stop_ && b1_.empty()) {
-                blocked_b_++;
-                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, 0,
-                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
+                if (!waited_b) {
+                    waited_b = true;
+                    blocked_b_++;
+                    rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, 0,
+                                static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
+                }
                 SleepConditionVariableCS(&cvB1NotEmpty_, &cs_, kTickMs);
-                blocked_b_--;
             }
             // 等 Buffer2 空位，并先预留 1 个名额（同样为了不拿着刀被满的 B2 卡住）
             while (!stop_ && static_cast<int>(b2_.size()) + b2_reserved_ >= cfg_.buffer2_cap) {
-                blocked_b_++;
-                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, 0,
-                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
+                if (!waited_b) {
+                    waited_b = true;
+                    blocked_b_++;
+                    rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferStart, 0,
+                                static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
+                }
                 SleepConditionVariableCS(&cvB2NotFull_, &cs_, kTickMs);
+            }
+            if (waited_b) {
                 blocked_b_--;
+                rec_.record(uid, WorkerRole::B_Refine, EventType::WaitBufferEnd, 0,
+                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
             }
             // 取料
             PotteryItem it;
@@ -414,13 +438,21 @@ private:
 
             // 等窑
             EnterCriticalSection(&cs_);
+            bool waited_kiln = false;
             while (!stop_ && kiln_busy_) {
-                blocked_c_++;
-                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitKilnStart, 0,
-                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
-                setState(uid, WorkerState::WaitingKiln);
+                if (!waited_kiln) {
+                    waited_kiln = true;
+                    blocked_c_++;
+                    rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitKilnStart, 0,
+                                static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+                    setState(uid, WorkerState::WaitingKiln);
+                }
                 SleepConditionVariableCS(&cvKiln_, &cs_, kTickMs);
+            }
+            if (waited_kiln) {
                 blocked_c_--;
+                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitKilnEnd, 0,
+                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
             }
             if (stop_) { LeaveCriticalSection(&cs_); break; }
             kiln_busy_ = true;
@@ -442,35 +474,44 @@ private:
 
             std::vector<PotteryItem> batch;
             EnterCriticalSection(&cs_);
-            // 至少等 1 件
-            while (!stop_ && b2_.empty()) {
-                blocked_c_++;
-                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitBufferStart, 0,
-                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
-                setState(uid, WorkerState::WaitingBuffer);
-                SleepConditionVariableCS(&cvB2NotEmpty_, &cs_, kTickMs);
-                blocked_c_--;
-                if (max_wait >= 0 && std::chrono::steady_clock::now() >= deadline) break;
-            }
-            // 凑批
+            // 等 Buffer2 凑满 target 件或超时（至少 1 件），保持物品留在 Buffer2 直到整批取出
+            bool waited_b2 = false;
             while (!stop_) {
-                while (static_cast<int>(batch.size()) < target && !b2_.empty()) {
-                    batch.push_back(b2_.front());
-                    b2_.pop_front();
+                int avail = static_cast<int>(b2_.size());
+                if (avail >= target) break;
+                if (avail >= 1 && max_wait >= 0 && std::chrono::steady_clock::now() >= deadline) break;
+                if (!waited_b2) {
+                    waited_b2 = true;
+                    blocked_c_++;
+                    rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitBufferStart, 0,
+                                static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+                    setState(uid, WorkerState::WaitingBuffer);
                 }
-                if (static_cast<int>(batch.size()) >= target) break;
-                if (max_wait >= 0) {
+                DWORD wait_ms = kTickMs;
+                if (avail >= 1 && max_wait >= 0) {
                     auto now = std::chrono::steady_clock::now();
-                    if (now >= deadline) break;
-                    int left = static_cast<int>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-                    SleepConditionVariableCS(&cvB2NotEmpty_, &cs_, left > 0 ? left : 1);
-                } else {
-                    SleepConditionVariableCS(&cvB2NotEmpty_, &cs_, kTickMs);
+                    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+                    wait_ms = left > 0 ? static_cast<DWORD>(std::min<long long>(left, kTickMs)) : 1;
                 }
+                SleepConditionVariableCS(&cvB2NotEmpty_, &cs_, wait_ms);
+            }
+            if (waited_b2) {
+                blocked_c_--;
+                rec_.record(uid, WorkerRole::C_Kiln, EventType::WaitBufferEnd, 0,
+                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()), blockedTotal());
+            }
+            int64_t leaveB2Ts = detail::nowUsSteady();
+            while (!stop_ && static_cast<int>(batch.size()) < target && !b2_.empty()) {
+                PotteryItem item = b2_.front();
+                b2_.pop_front();
+                item.leave_b2_us = leaveB2Ts;
+                batch.push_back(item);
             }
             if (!batch.empty()) {
                 b2_take_ += batch.size();
+                rec_.record(uid, WorkerRole::C_Kiln, EventType::Buffer2Take, batch.front().id,
+                            static_cast<int>(b1_.size()), static_cast<int>(b2_.size()),
+                            blockedTotal(), static_cast<int>(batch.size()));
                 rec_.record(uid, WorkerRole::C_Kiln, EventType::KilnFireStart, batch.front().id,
                             static_cast<int>(b1_.size()), static_cast<int>(b2_.size()),
                             blockedTotal(), static_cast<int>(batch.size()));
@@ -520,6 +561,7 @@ private:
             Sleep(50);
             if (cfg_.duration_sec > 0 && elapsedSec() >= cfg_.duration_sec) {
                 stop_ = true;
+                if (stop_evt_) SetEvent(stop_evt_);
                 if (arb_) arb_->abortAll();
                 EnterCriticalSection(&cs_);
                 WakeAllConditionVariable(&cvResume_);
