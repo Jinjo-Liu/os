@@ -230,8 +230,9 @@ public:
         // KilnPolicy::DynamicBatch：按近期上游到达间隔动态调整目标批次大小 [1, k]
         const int avail = std::clamp(current_b2_count, 0, max_k);
         if (avail >= max_k) {
+            // Buffer2 已经攒够满窑件数，直接取满 k 个（给足非零等待预算，避免 0ms 立即超时截断）
             out_target_k = max_k;
-            out_max_wait_ms = 0;
+            out_max_wait_ms = std::max(50, static_cast<int>(std::lround(cfg_.kiln_timeout_ms)));
             return;
         }
 
@@ -243,7 +244,7 @@ public:
                 const double avg_gap_ms =
                     (static_cast<double>(span_us) / static_cast<double>(arrivals_us_.size() - 1)) / 1000.0;
                 const double stale_ms =
-                    (now_us > arrivals_us_.back())
+                    (avail <= 1 && now_us > arrivals_us_.back())
                         ? static_cast<double>(now_us - arrivals_us_.back()) / 1000.0
                         : 0.0;
                 eff_gap_ms = std::max(1.0, std::max(avg_gap_ms, stale_ms));

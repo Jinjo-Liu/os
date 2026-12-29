@@ -286,10 +286,10 @@ void testKilnBatchPolicies() {
         check(tk_slow < 5 && tk_slow >= 1, "DynamicBatch under slow upstream should reduce target_k");
         check(tw_slow > 0 && tw_slow <= 300, "DynamicBatch max_wait_ms should stay within budget");
 
-        // Buffer2 已经攒满 k 件时直接开烧
+        // Buffer2 已经攒满 k 件时直接按满窑目标 k 触发，且给非零时间预算防截断
         int tk_full = 0, tw_full = 0;
         pol->decideBatch(5, 1700000LL, tk_full, tw_full);
-        check(tk_full == 5 && tw_full == 0, "DynamicBatch with k items ready should fire immediately");
+        check(tk_full == 5 && tw_full > 0, "DynamicBatch with k items ready should target k with positive wait budget");
     }
 
     std::cout << "[PASS] Test 5: All 3 KilnBatchPolicy modes (Fixed / Timeout / Dynamic)\n";
