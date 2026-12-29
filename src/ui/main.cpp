@@ -3,12 +3,28 @@
 #include <QApplication>
 #include <QLibraryInfo>
 #include <QLocale>
+#include <QPalette>
+#include <QStyleHints>
 #include <QTranslator>
 
 int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("制陶仿真实验室");
     app.setStyle("Fusion");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    app.styleHints()->setColorScheme(Qt::ColorScheme::Light);
+#endif
+    QPalette lightPal;
+    lightPal.setColor(QPalette::Window, QColor("#f2f6f5"));
+    lightPal.setColor(QPalette::WindowText, QColor("#233b42"));
+    lightPal.setColor(QPalette::Base, QColor("#ffffff"));
+    lightPal.setColor(QPalette::AlternateBase, QColor("#f7faf9"));
+    lightPal.setColor(QPalette::Text, QColor("#233b42"));
+    lightPal.setColor(QPalette::Button, QColor("#ffffff"));
+    lightPal.setColor(QPalette::ButtonText, QColor("#233b42"));
+    lightPal.setColor(QPalette::Highlight, QColor("#168174"));
+    lightPal.setColor(QPalette::HighlightedText, QColor("#ffffff"));
+    app.setPalette(lightPal);
     QLocale::setDefault(QLocale(QLocale::Chinese,QLocale::China));
     QTranslator translator;
     if (translator.load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
@@ -48,6 +64,12 @@ int main(int argc, char *argv[]) {
             color: #90a09f; background: #f3f6f5; border-color: #e2e9e8;
         }
         QTableWidget, QHeaderView, QComboBox QAbstractItemView { font-size: 13px; }
+        QComboBox QAbstractItemView {
+            background: white; color: #233b42; border: 1px solid #cfdbda;
+            outline: 0; padding: 3px;
+            selection-background-color: #d8eee8; selection-color: #0e7166;
+        }
+        QComboBox QAbstractItemView::item { padding: 5px 8px; min-height: 22px; }
         QTableWidget { background: white; alternate-background-color: #f7faf9;
                        selection-background-color: #d8eee8; selection-color: #154a47; }
         QHeaderView::section { background: #e2eeec; border: none; font-weight: bold; padding: 8px; }
