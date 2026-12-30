@@ -45,7 +45,11 @@ struct ExpRow {
     SimSummary sum;
 };
 
-bool runOneCase(const SimConfig &cfg, SimSummary &out_sum, std::string &err_msg) {
+bool runOneCase(const SimConfig &cfg,
+                const std::string &notes,
+                IStorage *storage,
+                SimSummary &out_sum,
+                std::string &err_msg) {
     auto engine = createSyncEngine(cfg.sync_mode);
     if (!engine) {
         err_msg = "createSyncEngine returned nullptr";
@@ -66,6 +70,17 @@ bool runOneCase(const SimConfig &cfg, SimSummary &out_sum, std::string &err_msg)
     out_sum = computeSummary(cfg, snap, engine->getRecorder());
     if (out_sum.theoretical_max_tps <= 0.0) {
         out_sum.theoretical_max_tps = computeTheoreticalMaxTps(cfg);
+    }
+
+    if (storage) {
+        ExperimentRecord rec;
+        rec.notes = notes;
+        rec.config = cfg;
+        rec.summary = out_sum;
+        std::string save_err;
+        if (!storage->saveRecord(rec, save_err)) {
+            std::cerr << "  [WARN] saveRecord failed: " << save_err << "\n";
+        }
     }
     return true;
 }
@@ -132,7 +147,7 @@ void printRowSummary(const ExpRow &r) {
 }
 
 // 实验一：四种同步机制同台对照
-void runExp1SyncModes(int duration_sec) {
+void runExp1SyncModes(int duration_sec, IStorage *storage) {
     std::cout << "\n=== 实验一：四种同步内核对比 ===\n";
     std::vector<ExpRow> rows;
     const SyncMode modes[] = {
@@ -143,7 +158,7 @@ void runExp1SyncModes(int duration_sec) {
     };
     for (SyncMode m : modes) {
         SimConfig cfg;
-        cfg.experiment_name = std::string("sync_") + syncModeName(m);
+        cfg.experiment_name = std::string("实验一_") + syncModeName(m);
         cfg.buffer1_cap = 6;
         cfg.buffer2_cap = 6;
         cfg.kiln_batch_k = 3;
@@ -160,7 +175,7 @@ void runExp1SyncModes(int duration_sec) {
 
         SimSummary sum;
         std::string err;
-        if (runOneCase(cfg, sum, err)) {
+        if (runOneCase(cfg, "实验一：四种同步内核对比", storage, sum, err)) {
             rows.push_back({"exp1_sync", cfg, sum});
             printRowSummary(rows.back());
         } else {
@@ -171,24 +186,26 @@ void runExp1SyncModes(int duration_sec) {
 }
 
 // 实验二：刀受限 / 窑受限 / 临界波动三类工况下的抢刀调度对比
-void runExp2KnifeScheduling(int duration_sec) {
+void runExp2KnifeScheduling(int duration_sec, IStorage *storage) {
     std::cout << "\n=== 实验二：三类工况下默认抢刀 vs 反压防饥饿调度 ===\n";
     struct Regime {
         std::string tag;
+        std::string cn;
         double ta, tb, tc;
         int m, n, k;
     };
     const std::vector<Regime> regimes = {
-        {"knife_bound", 70.0, 70.0, 180.0, 5, 6, 3},  // 刀上限 7.14/s < 窑上限 16.67/s
-        {"kiln_bound",  30.0, 30.0, 360.0, 6, 6, 3},  // 刀上限 16.67/s > 窑上限 8.33/s
-        {"critical",    45.0, 45.0, 270.0, 5, 6, 3}   // 刀上限 11.11/s == 窑上限 11.11/s
+        {"knife_bound", "刀受限",   70.0, 70.0, 180.0, 5, 6, 3},
+        {"kiln_bound",  "窑受限",   30.0, 30.0, 360.0, 6, 6, 3},
+        {"critical",    "临界波动", 45.0, 45.0, 270.0, 5, 6, 3}
     };
 
     std::vector<ExpRow> rows;
     for (const auto &rg : regimes) {
         for (KnifePolicy kp : {KnifePolicy::DefaultOS, KnifePolicy::BackpressureAging}) {
             SimConfig cfg;
-            cfg.experiment_name = rg.tag + "_" + knifePolicyName(kp);
+            cfg.experiment_name = "实验二_" + rg.cn + "_" +
+                                  (kp == KnifePolicy::BackpressureAging ? "反压老化" : "默认抢刀");
             cfg.buffer1_cap = rg.m;
             cfg.buffer2_cap = rg.n;
             cfg.kiln_batch_k = rg.k;
@@ -205,7 +222,7 @@ void runExp2KnifeScheduling(int duration_sec) {
 
             SimSummary sum;
             std::string err;
-            if (runOneCase(cfg, sum, err)) {
+            if (runOneCase(cfg, "实验二：抢刀调度对比(" + rg.cn + ")", storage, sum, err)) {
                 rows.push_back({rg.tag, cfg, sum});
                 printRowSummary(rows.back());
             } else {
@@ -217,23 +234,26 @@ void runExp2KnifeScheduling(int duration_sec) {
 }
 
 // 实验三：低/中/高上游速率下三种入窑策略的权衡曲线（满窑率 vs 平均延迟）
-void runExp3KilnBatching(int duration_sec) {
+void runExp3KilnBatching(int duration_sec, IStorage *storage) {
     std::cout << "\n=== 实验三：三种入窑策略（固定批 / 超时入窑 / 动态调k）对比 ===\n";
     struct SpeedCase {
         std::string tag;
+        std::string cn;
         double ta, tb, tc;
     };
     const std::vector<SpeedCase> cases = {
-        {"slow_upstream",   120.0, 120.0, 240.0},
-        {"medium_upstream",  60.0,  60.0, 240.0},
-        {"fast_upstream",    30.0,  30.0, 240.0}
+        {"slow_upstream",   "慢上游", 120.0, 120.0, 240.0},
+        {"medium_upstream", "中上游",  60.0,  60.0, 240.0},
+        {"fast_upstream",   "快上游",  30.0,  30.0, 240.0}
     };
 
     std::vector<ExpRow> rows;
     for (const auto &sc : cases) {
         for (KilnPolicy kp : {KilnPolicy::FixedBatch, KilnPolicy::TimeoutBatch, KilnPolicy::DynamicBatch}) {
             SimConfig cfg;
-            cfg.experiment_name = sc.tag + "_" + kilnPolicyName(kp);
+            std::string kp_cn = (kp == KilnPolicy::FixedBatch) ? "固定批"
+                              : (kp == KilnPolicy::TimeoutBatch) ? "超时入窑" : "动态调k";
+            cfg.experiment_name = "实验三_" + sc.cn + "_" + kp_cn;
             cfg.buffer1_cap = 5;
             cfg.buffer2_cap = 8;
             cfg.kiln_batch_k = 4;
@@ -251,7 +271,7 @@ void runExp3KilnBatching(int duration_sec) {
 
             SimSummary sum;
             std::string err;
-            if (runOneCase(cfg, sum, err)) {
+            if (runOneCase(cfg, "实验三：入窑策略对比(" + sc.cn + ")", storage, sum, err)) {
                 rows.push_back({sc.tag, cfg, sum});
                 printRowSummary(rows.back());
             } else {
@@ -263,7 +283,7 @@ void runExp3KilnBatching(int duration_sec) {
 }
 
 // 实验四：缓冲区容量 (m, n, k) 扫参与 Little 定律验证
-void runExp4ParamSweepAndLittle(int duration_sec) {
+void runExp4ParamSweepAndLittle(int duration_sec, IStorage *storage) {
     std::cout << "\n=== 实验四：缓冲区容量 (m, n, k) 扫参与 Little 定律验证 ===\n";
     struct SweepPoint { int m, n, k; };
     const std::vector<SweepPoint> points = {
@@ -274,7 +294,7 @@ void runExp4ParamSweepAndLittle(int duration_sec) {
     for (const auto &pt : points) {
         SimConfig cfg;
         std::ostringstream oss;
-        oss << "m" << pt.m << "_n" << pt.n << "_k" << pt.k;
+        oss << "实验四_m" << pt.m << "_n" << pt.n << "_k" << pt.k;
         cfg.experiment_name = oss.str();
         cfg.buffer1_cap = pt.m;
         cfg.buffer2_cap = pt.n;
@@ -292,7 +312,7 @@ void runExp4ParamSweepAndLittle(int duration_sec) {
 
         SimSummary sum;
         std::string err;
-        if (runOneCase(cfg, sum, err)) {
+        if (runOneCase(cfg, "实验四：容量扫参与Little定律验证", storage, sum, err)) {
             rows.push_back({"sweep", cfg, sum});
             printRowSummary(rows.back());
         } else {
@@ -306,7 +326,9 @@ void runExp4ParamSweepAndLittle(int duration_sec) {
 
 int main(int argc, char *argv[]) {
     std::string which = "all";
+    std::string json_path = "./data/experiments.json";
     int duration_sec = 15;
+    bool reset_json = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -314,18 +336,28 @@ int main(int argc, char *argv[]) {
             which = arg.substr(6);
         } else if (arg.rfind("--duration=", 0) == 0) {
             duration_sec = std::max(1, std::stoi(arg.substr(11)));
+        } else if (arg.rfind("--json=", 0) == 0) {
+            json_path = arg.substr(7);
+        } else if (arg == "--reset-json") {
+            reset_json = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: pottery_exp [--exp=all|1|2|3|4] [--duration=15]\n";
+            std::cout << "Usage: pottery_exp [--exp=all|1|2|3|4] [--duration=15] [--json=./data/experiments.json] [--reset-json]\n";
             return 0;
         }
     }
 
-    std::cout << "pottery_exp running: exp=" << which << ", duration=" << duration_sec << "s/case\n";
-    if (which == "all" || which == "1") runExp1SyncModes(duration_sec);
-    if (which == "all" || which == "2") runExp2KnifeScheduling(duration_sec);
-    if (which == "all" || which == "3") runExp3KilnBatching(duration_sec);
-    if (which == "all" || which == "4") runExp4ParamSweepAndLittle(duration_sec);
+    if (reset_json && std::filesystem::exists(json_path)) {
+        std::filesystem::remove(json_path);
+    }
+    auto storage = createStorage(json_path);
 
-    std::cout << "\n全部指定实验运行完毕，CSV 结果已保存至 ./data/ 目录。\n";
+    std::cout << "pottery_exp running: exp=" << which << ", duration=" << duration_sec
+              << "s/case, json=" << json_path << "\n";
+    if (which == "all" || which == "1") runExp1SyncModes(duration_sec, storage.get());
+    if (which == "all" || which == "2") runExp2KnifeScheduling(duration_sec, storage.get());
+    if (which == "all" || which == "3") runExp3KilnBatching(duration_sec, storage.get());
+    if (which == "all" || which == "4") runExp4ParamSweepAndLittle(duration_sec, storage.get());
+
+    std::cout << "\n全部指定实验运行完毕，CSV 与 JSON 历史记录已保存至 ./data/ 目录。\n";
     return 0;
 }
